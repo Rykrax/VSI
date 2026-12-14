@@ -1,0 +1,167 @@
+DROP PROCEDURE IF EXISTS sp_CheckThoiHanGiaoDich
+
+CREATE PROCEDURE sp_CheckThoiHanGiaoDich(
+    IN  p_CIF          VARCHAR(50),
+    IN  p_NgayDatLenh  DATE,
+    OUT p_KetQua       TINYINT(1)       -- 1: Pass, 0: Fail
+)
+BEGIN
+    DECLARE C_ERR_INVALID_CIF  INT DEFAULT 1002;
+    DECLARE C_ERR_INVALID_DATE INT DEFAULT 1004;
+
+    DECLARE v_ThoiHan DATE;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_ThoiHan = NULL;
+
+    IF p_CIF IS NULL OR TRIM(p_CIF) = '' THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_CIF;
+END IF;
+
+    IF p_NgayDatLenh IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_DATE;
+END IF;
+
+SELECT hm.ThoiHan INTO v_ThoiHan
+FROM KhachHang kh
+         INNER JOIN DanhMuc_HMGD hm ON hm.ID = kh.DanhMuc_HMGD_ID
+WHERE kh.CIF = p_CIF;
+
+IF v_ThoiHan IS NULL OR v_ThoiHan < p_NgayDatLenh THEN
+        SET p_KetQua = 0;
+ELSE
+        SET p_KetQua = 1;
+END IF;
+END
+
+DROP PROCEDURE IF EXISTS sp_CheckHanMucGiaoDich
+
+CREATE PROCEDURE sp_CheckHanMucGiaoDich(
+    IN  p_CIF       VARCHAR(50),
+    IN  p_GiaTriGD  DECIMAL(18,2),
+    OUT p_KetQua    TINYINT(1)          -- 1: Pass, 0: Fail
+)
+BEGIN
+    DECLARE C_ERR_INVALID_CIF    INT DEFAULT 1002;
+    DECLARE C_ERR_INVALID_AMOUNT INT DEFAULT 1003;
+
+    DECLARE v_TGD      DECIMAL(18,2) DEFAULT 0;
+    DECLARE v_HanMuc   DECIMAL(18,2);
+    DECLARE v_found    TINYINT DEFAULT 1;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
+
+    IF p_CIF IS NULL OR TRIM(p_CIF) = '' THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_CIF;
+END IF;
+
+    IF p_GiaTriGD IS NULL OR p_GiaTriGD <= 0 THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_AMOUNT;
+END IF;
+
+SELECT IFNULL(kh.TGD, 0), hm.GiaTri
+INTO v_TGD, v_HanMuc
+FROM KhachHang kh
+         INNER JOIN DanhMuc_HMGD hm ON hm.ID = kh.DanhMuc_HMGD_ID
+WHERE kh.CIF = p_CIF;
+
+IF v_found = 0 OR v_HanMuc IS NULL
+       OR (v_TGD + p_GiaTriGD) > v_HanMuc THEN
+        SET p_KetQua = 0;
+ELSE
+        SET p_KetQua = 1;
+END IF;
+END
+
+
+DROP PROCEDURE IF EXISTS sp_TaoLenhGiaoDich
+
+CREATE PROCEDURE sp_TaoLenhGiaoDich(
+    IN  p_MaLenh       VARCHAR(50),
+    IN  p_CIF          VARCHAR(50),
+    IN  p_GiaTriGD     DECIMAL(18,2),
+    IN  p_NgayDatLenh  DATE,
+    OUT p_KetQua       TINYINT(1),      -- 1: Yes, 0: No
+    OUT p_MaLoi        INT              -- (0, 1, 2, 3, 4)
+        )
+    proc_label: BEGIN
+    --  MYSQL_ERRNO - INT
+    DECLARE C_ERR_INVALID_ORDER_ID INT DEFAULT 1001;
+    DECLARE C_ERR_INVALID_CIF      INT DEFAULT 1002;
+    DECLARE C_ERR_INVALID_AMOUNT   INT DEFAULT 1003;
+    DECLARE C_ERR_INVALID_DATE     INT DEFAULT 1004;
+
+    --  INT Bitmask
+    DECLARE C_CODE_SUCCESS            INT DEFAULT 0;
+    DECLARE C_CODE_EXPIRED_TIME       INT DEFAULT 1;
+    DECLARE C_CODE_EXCEED_LIMIT       INT DEFAULT 2;
+    DECLARE C_CODE_CUSTOMER_NOT_FOUND INT DEFAULT 4;
+
+    DECLARE v_KH_ID       BIGINT;
+    DECLARE v_KQ_ThoiHan  TINYINT(1) DEFAULT 0;
+    DECLARE v_KQ_HanMuc   TINYINT(1) DEFAULT 0;
+    DECLARE v_found       TINYINT DEFAULT 1;
+
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+BEGIN
+ROLLBACK;
+RESIGNAL;
+END;
+
+    SET p_KetQua = 0;
+    SET p_MaLoi  = C_CODE_SUCCESS;
+
+    IF p_MaLenh IS NULL OR TRIM(p_MaLenh) = '' THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_ORDER_ID;
+END IF;
+
+    IF p_CIF IS NULL OR TRIM(p_CIF) = '' THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_CIF;
+END IF;
+
+    IF p_GiaTriGD IS NULL OR p_GiaTriGD <= 0 THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_AMOUNT;
+END IF;
+
+    IF p_NgayDatLenh IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = C_ERR_INVALID_DATE;
+END IF;
+
+START TRANSACTION;
+
+SELECT ID INTO v_KH_ID
+FROM KhachHang
+WHERE CIF = p_CIF
+    FOR UPDATE;
+
+IF v_found = 0 THEN
+        ROLLBACK;
+        SET p_MaLoi = C_CODE_CUSTOMER_NOT_FOUND;
+        LEAVE proc_label;
+END IF;
+
+CALL sp_CheckThoiHanGiaoDich(p_CIF, p_NgayDatLenh, v_KQ_ThoiHan);
+CALL sp_CheckHanMucGiaoDich(p_CIF, p_GiaTriGD, v_KQ_HanMuc);
+
+IF v_KQ_ThoiHan = 1 AND v_KQ_HanMuc = 1 THEN
+        INSERT INTO Lenh (MaLenh, CIF, GiaTriGiaoDich, NgayDatLenh)
+        VALUES (p_MaLenh, p_CIF, p_GiaTriGD, p_NgayDatLenh);
+
+UPDATE KhachHang
+SET TGD = IFNULL(TGD, 0) + p_GiaTriGD
+WHERE ID = v_KH_ID;
+
+COMMIT;
+SET p_KetQua = 1;
+        SET p_MaLoi  = C_CODE_SUCCESS;
+ELSE
+        ROLLBACK;
+        SET p_KetQua = 0;
+
+        IF v_KQ_ThoiHan = 0 THEN
+            SET p_MaLoi = p_MaLoi | C_CODE_EXPIRED_TIME;
+END IF;
+
+        IF v_KQ_HanMuc = 0 THEN
+            SET p_MaLoi = p_MaLoi | C_CODE_EXCEED_LIMIT;
+END IF;
+END IF;
+END
